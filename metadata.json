@@ -1,0 +1,6 @@
+{
+  "name": "StudioNote DAW",
+  "description": "실제 녹음된 악기 샘플 기반의 멀티트랙 웹 DAW (피아노, 화음, 드럼 머신, 트랙 편집 및 악기 교체)",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
