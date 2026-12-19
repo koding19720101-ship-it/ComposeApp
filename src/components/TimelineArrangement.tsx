@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  AudioWaveform,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -11,6 +12,7 @@ import {
   Plus,
   Scissors,
   Trash2,
+  Upload,
 } from 'lucide-react';
 import {
   DRUM_INSTRUMENTS,
@@ -50,6 +52,8 @@ interface TimelineArrangementProps {
   onSplitClip: (trackId: string, clipId: string) => void;
   onDeleteClip: (trackId: string, clipId: string) => void;
   onSeekBeat: (beat: number) => void;
+  onUploadAudio: (file: File, targetTrackId?: string) => void;
+  bpm: number;
 }
 
 const BEAT_PX = 36;
@@ -140,11 +144,15 @@ export function TimelineArrangement({
   onSplitClip,
   onDeleteClip,
   onSeekBeat,
+  onUploadAudio,
+  bpm,
 }: TimelineArrangementProps) {
   const totalBeats = totalBars * beatsPerBar;
   const timelineWidth = totalBeats * BEAT_PX;
   const timelineScrollRef = useRef<HTMLDivElement>(null);
+  const uploadInputRef = useRef<HTMLInputElement>(null);
   const [timelineCollapsed, setTimelineCollapsed] = useState(false);
+  const [isDragOverFile, setIsDragOverFile] = useState(false);
 
   const [dragState, setDragState] = useState<{
     mode: 'move' | 'resize';
@@ -398,6 +406,26 @@ export function TimelineArrangement({
             <Plus className="w-3 h-3 text-rose-400" />
             <span>드럼 트랙</span>
           </button>
+          <input
+            ref={uploadInputRef}
+            type="file"
+            accept="audio/*,.mp3,.wav,.ogg,.m4a,.aac,.flac,.webm"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              e.target.value = '';
+              if (file) onUploadAudio(file);
+            }}
+          />
+          <button
+            type="button"
+            onClick={() => uploadInputRef.current?.click()}
+            title="MP3, WAV, OGG, M4A, FLAC 등 음원 파일을 새 오디오 트랙으로 업로드"
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-teal-500/20 hover:bg-teal-500/30 border border-teal-500/40 text-[11px] font-medium text-teal-200 transition-colors whitespace-nowrap cursor-pointer"
+          >
+            <Upload className="w-3 h-3 text-teal-300" />
+            <span>음원 업로드</span>
+          </button>
         </div>
       </div>
 
@@ -432,6 +460,8 @@ export function TimelineArrangement({
                     <span className={`w-2 h-2 rounded-sm shrink-0 ${colorStyle.dot}`} />
                     {track.type === 'drum' ? (
                       <Disc className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                    ) : track.type === 'audio' ? (
+                      <AudioWaveform className="w-3.5 h-3.5 text-teal-400 shrink-0" />
                     ) : (
                       <Music className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                     )}
@@ -482,41 +512,55 @@ export function TimelineArrangement({
                   </div>
                 </div>
 
-                {/* Row 2: Instrument Selector (Swap Piano -> Kalimba / Guitar / Bass / etc.) */}
+                {/* Row 2: Instrument Selector or Audio Track Label */}
                 <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
-                  <select
-                    value={track.instrumentId}
-                    onChange={(e) =>
-                      onChangeInstrument(track.id, e.target.value as InstrumentId)
-                    }
-                    aria-label={`${track.name} 악기 선택`}
-                    title={instDef.sourceLabel}
-                    className="flex-1 min-w-0 bg-[#0b1120] border border-slate-700/80 hover:border-amber-500/60 focus:border-amber-500 rounded px-2 py-0.5 text-[11px] font-medium text-slate-200 outline-none cursor-pointer truncate"
-                  >
-                    {track.type === 'drum'
-                      ? DRUM_INSTRUMENTS.map((opt) => (
-                          <option key={opt.id} value={opt.id} className="bg-slate-900 text-slate-100">
-                            {opt.name}
-                          </option>
-                        ))
-                      : MELODIC_INSTRUMENT_GROUPS.map((group) => (
-                          <optgroup
-                            key={group.category}
-                            label={group.category}
-                            className="bg-slate-950 text-amber-300"
-                          >
-                            {group.items.map((opt) => (
-                              <option
-                                key={opt.id}
-                                value={opt.id}
-                                className="bg-slate-900 text-slate-100"
-                              >
-                                {opt.name}
-                              </option>
-                            ))}
-                          </optgroup>
-                        ))}
-                  </select>
+                  {track.type === 'audio' ? (
+                    <div className="flex-1 min-w-0 flex items-center justify-between gap-1 bg-[#0b1120] border border-teal-500/35 rounded px-2 py-0.5 text-[11px] font-medium text-teal-300">
+                      <span className="truncate">오디오 음원 트랙</span>
+                      <button
+                        type="button"
+                        onClick={() => uploadInputRef.current?.click()}
+                        className="text-[10px] text-slate-400 hover:text-teal-200 shrink-0 cursor-pointer"
+                        title="새 음원 파일 업로드"
+                      >
+                        추가
+                      </button>
+                    </div>
+                  ) : (
+                    <select
+                      value={track.instrumentId}
+                      onChange={(e) =>
+                        onChangeInstrument(track.id, e.target.value as InstrumentId)
+                      }
+                      aria-label={`${track.name} 악기 선택`}
+                      title={instDef.sourceLabel}
+                      className="flex-1 min-w-0 bg-[#0b1120] border border-slate-700/80 hover:border-amber-500/60 focus:border-amber-500 rounded px-2 py-0.5 text-[11px] font-medium text-slate-200 outline-none cursor-pointer truncate"
+                    >
+                      {track.type === 'drum'
+                        ? DRUM_INSTRUMENTS.map((opt) => (
+                            <option key={opt.id} value={opt.id} className="bg-slate-900 text-slate-100">
+                              {opt.name}
+                            </option>
+                          ))
+                        : MELODIC_INSTRUMENT_GROUPS.map((group) => (
+                            <optgroup
+                              key={group.category}
+                              label={group.category}
+                              className="bg-slate-950 text-amber-300"
+                            >
+                              {group.items.map((opt) => (
+                                <option
+                                  key={opt.id}
+                                  value={opt.id}
+                                  className="bg-slate-900 text-slate-100"
+                                >
+                                  {opt.name}
+                                </option>
+                              ))}
+                            </optgroup>
+                          ))}
+                    </select>
+                  )}
                 </div>
 
                 {/* Row 3: Mute, Solo, Volume Slider */}
@@ -575,7 +619,22 @@ export function TimelineArrangement({
         {/* Scrollable Timeline Canvas */}
         <div
           ref={timelineScrollRef}
-          className="flex-1 overflow-x-auto bg-[#0b1120] relative select-none"
+          onDragOver={(e) => {
+            if (e.dataTransfer.types.includes('Files')) {
+              e.preventDefault();
+              setIsDragOverFile(true);
+            }
+          }}
+          onDragLeave={() => setIsDragOverFile(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setIsDragOverFile(false);
+            const file = e.dataTransfer.files?.[0];
+            if (file) onUploadAudio(file);
+          }}
+          className={`flex-1 overflow-x-auto bg-[#0b1120] relative select-none transition-colors ${
+            isDragOverFile ? 'ring-2 ring-inset ring-teal-400/70 bg-teal-950/20' : ''
+          }`}
         >
           <div style={{ width: `${timelineWidth}px` }} className="relative min-w-full">
             {/* Bar Ruler */}
@@ -706,55 +765,87 @@ export function TimelineArrangement({
                           <span className="text-[9px] font-mono tabular-nums text-slate-400 shrink-0">
                             {isDraggingThis
                               ? `${Math.floor(clip.startBeat / beatsPerBar) + 1}:${
-                                  (clip.startBeat % beatsPerBar) + 1
+                                  Number(((clip.startBeat % beatsPerBar) + 1).toFixed(2))
                                 }`
-                              : `${clip.notes.length}음`}
+                              : track.type === 'audio'
+                                ? `${((clip.lengthBeats * 60) / Math.max(1, bpm)).toFixed(1)}s`
+                                : `${clip.notes.length}음`}
                           </span>
                         </div>
 
-                        {/* Miniature Note Preview */}
+                        {/* Miniature Note Preview OR Audio Waveform Preview */}
                         {lane.laneCount <= 2 && (
-                          <div className="relative h-[calc(100%-16px)] w-full pointer-events-none">
-                            {clip.notes.map((note) => {
-                              const noteLeft = (note.startBeat / clip.lengthBeats) * 100;
-                              const noteWidth = Math.max(
-                                1.5,
-                                (note.durationBeats / clip.lengthBeats) * 100
-                              );
-                              if (noteLeft > 100) return null;
+                          track.type === 'audio' ? (
+                            <div className="relative h-[calc(100%-16px)] w-full px-1 flex items-center gap-[1px] pointer-events-none">
+                              {(() => {
+                                const peaks = clip.waveformPeaks && clip.waveformPeaks.length > 0 ? clip.waveformPeaks : [0.2];
+                                const secPerBeat = 60 / Math.max(1, bpm);
+                                const rate = clip.playbackRate ?? 1;
+                                const srcDur = Math.max(0.1, clip.audioDurationSec ?? clip.lengthBeats * secPerBeat);
+                                const offSec = Math.max(0, clip.audioOffsetSec ?? 0);
+                                const visSec = clip.lengthBeats * secPerBeat * rate;
+                                const sIdx = Math.floor((offSec / srcDur) * peaks.length);
+                                const eIdx = Math.max(sIdx + 1, Math.ceil(((offSec + visSec) / srcDur) * peaks.length));
+                                const sliced = peaks.slice(sIdx, Math.min(peaks.length, eIdx));
+                                const maxBars = Math.max(12, Math.min(96, Math.floor(widthPx / 4)));
+                                const step = Math.max(1, sliced.length / maxBars);
+                                const bars: number[] = [];
+                                for (let i = 0; i < maxBars; i++) {
+                                  const idx = Math.min(sliced.length - 1, Math.floor(i * step));
+                                  bars.push(sliced[idx] ?? 0.1);
+                                }
+                                return bars.map((amp, i) => (
+                                  <div
+                                    key={i}
+                                    style={{ height: `${Math.max(8, Math.min(92, amp * 88))}%` }}
+                                    className={`flex-1 rounded-full ${colorStyle.noteBg} opacity-75`}
+                                  />
+                                ));
+                              })()}
+                            </div>
+                          ) : (
+                            <div className="relative h-[calc(100%-16px)] w-full pointer-events-none">
+                              {clip.notes.map((note) => {
+                                const noteLeft = (note.startBeat / clip.lengthBeats) * 100;
+                                const noteWidth = Math.max(
+                                  1.5,
+                                  (note.durationBeats / clip.lengthBeats) * 100
+                                );
+                                if (noteLeft > 100) return null;
 
-                              let topPctNote = 50;
-                              if (track.type === 'drum') {
-                                const drumOrder = [
-                                  'crash',
-                                  'ohh',
-                                  'chh',
-                                  'rim',
-                                  'tom',
-                                  'clap',
-                                  'snare',
-                                  'kick',
-                                ];
-                                const idx = drumOrder.indexOf(String(note.pitch));
-                                topPctNote = ((idx >= 0 ? idx : 4) / 8) * 84 + 6;
-                              } else {
-                                const norm = 1 - (Number(note.pitch) - minP) / spanP;
-                                topPctNote = Math.max(8, Math.min(86, norm * 78 + 8));
-                              }
+                                let topPctNote = 50;
+                                if (track.type === 'drum') {
+                                  const drumOrder = [
+                                    'crash',
+                                    'ohh',
+                                    'chh',
+                                    'rim',
+                                    'tom',
+                                    'clap',
+                                    'snare',
+                                    'kick',
+                                  ];
+                                  const idx = drumOrder.indexOf(String(note.pitch));
+                                  topPctNote = ((idx >= 0 ? idx : 4) / 8) * 84 + 6;
+                                } else {
+                                  const norm = 1 - (Number(note.pitch) - minP) / spanP;
+                                  topPctNote = Math.max(8, Math.min(86, norm * 78 + 8));
+                                }
 
-                              return (
-                                <div
-                                  key={note.id}
-                                  style={{
-                                    left: `${noteLeft}%`,
-                                    width: `${Math.min(100 - noteLeft, noteWidth)}%`,
-                                    top: `${topPctNote}%`,
-                                  }}
-                                  className={`absolute h-[3px] rounded-xs ${colorStyle.noteBg} opacity-90`}
-                                />
-                              );
-                            })}
-                          </div>
+                                return (
+                                  <div
+                                    key={note.id}
+                                    style={{
+                                      left: `${noteLeft}%`,
+                                      width: `${Math.min(100 - noteLeft, noteWidth)}%`,
+                                      top: `${topPctNote}%`,
+                                    }}
+                                    className={`absolute h-[3px] rounded-xs ${colorStyle.noteBg} opacity-90`}
+                                  />
+                                );
+                              })}
+                            </div>
+                          )
                         )}
 
                         {/* Right-edge Resize Handle */}

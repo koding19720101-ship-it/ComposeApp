@@ -247,21 +247,13 @@ export function TransportBar({
             aria-label="전체 마디 길이"
             className="bg-transparent text-[11px] font-mono tabular-nums text-slate-200 outline-none cursor-pointer"
           >
-            <option value={8} className="bg-slate-900">
-              8마디
-            </option>
-            <option value={12} className="bg-slate-900">
-              12마디
-            </option>
-            <option value={16} className="bg-slate-900">
-              16마디
-            </option>
-            <option value={24} className="bg-slate-900">
-              24마디
-            </option>
-            <option value={32} className="bg-slate-900">
-              32마디
-            </option>
+            {Array.from(new Set([8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256, totalBars]))
+              .sort((a, b) => a - b)
+              .map((bars) => (
+                <option key={bars} value={bars} className="bg-slate-900">
+                  {bars}마디
+                </option>
+              ))}
           </select>
         </div>
       </div>

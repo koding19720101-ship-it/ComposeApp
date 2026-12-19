@@ -4,7 +4,9 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { isSupportedAudioFile, saveUploadedAudioFile } from './audio/audioFileStore';
 import { dawAudioEngine } from './audio/dawAudioEngine';
+import { AudioClipEditor } from './components/AudioClipEditor';
 import { DrumMachineEditor } from './components/DrumMachineEditor';
 import { MixerDrawer } from './components/MixerDrawer';
 import { PianoRollEditor } from './components/PianoRollEditor';
@@ -178,6 +180,29 @@ export default function App() {
     }
   }, [project.tracks]);
 
+  // Keep playing audio clips aligned if BPM, loop bounds, or audio clip properties change
+  const audioClipsSignature = project.tracks
+    .filter((t) => t.type === 'audio')
+    .map((t) =>
+      t.clips
+        .map(
+          (c) =>
+            `${c.id}:${c.startBeat}:${c.lengthBeats}:${c.audioOffsetSec ?? 0}:${c.audioGain ?? 1}:${c.playbackRate ?? 1}:${c.audioFileId ?? ''}`
+        )
+        .join('|')
+    )
+    .join(';');
+
+  useEffect(() => {
+    if (!isPlayingRef.current || !audioClipsSignature) return;
+    const timer = window.setTimeout(() => {
+      if (isPlayingRef.current) {
+        dawAudioEngine.syncAudioClipsForPlayhead(projectRef.current, playBeatRef.current);
+      }
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [audioClipsSignature, project.bpm, project.loopEnabled, project.loopRange]);
+
   useEffect(() => {
     if (audioUnlockedRef.current) {
       dawAudioEngine.setMasterVolume(masterVolume);
@@ -333,6 +358,7 @@ export default function App() {
     const ctx = dawAudioEngine.ensureContext();
     dawAudioEngine.syncTracks(projectRef.current.tracks);
     audioUnlockedRef.current = true;
+    dawAudioEngine.syncAudioClipsForPlayhead(projectRef.current, playBeatRef.current);
 
     lastFrameTimeRef.current = performance.now();
     nextScheduleBeatRef.current = playBeatRef.current;
@@ -404,6 +430,7 @@ export default function App() {
       if (proj.loopEnabled && loopEndBeat > loopStartBeat) {
         if (nextPlayBeat >= loopEndBeat) {
           nextPlayBeat = loopStartBeat + ((nextPlayBeat - loopStartBeat) % (loopEndBeat - loopStartBeat));
+          dawAudioEngine.syncAudioClipsForPlayhead(proj, nextPlayBeat);
         }
       } else if (nextPlayBeat >= totalBeats) {
         playBeatRef.current = 0;
@@ -455,13 +482,19 @@ export default function App() {
     };
 
     rafId = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(rafId);
+    return () => {
+      cancelAnimationFrame(rafId);
+      dawAudioEngine.stopAudioSources();
+    };
   }, [isPlaying]);
 
   const handleSeekBeat = useCallback((beat: number) => {
     playBeatRef.current = beat;
     nextScheduleBeatRef.current = beat;
     setCurrentBeat(beat);
+    if (isPlayingRef.current) {
+      dawAudioEngine.syncAudioClipsForPlayhead(projectRef.current, beat);
+    }
   }, []);
 
   const handleTogglePlay = useCallback(() => {
@@ -543,6 +576,115 @@ export default function App() {
       setSelectedClipId(newClipId);
     },
     [unlockAndSyncAudio, updateProject]
+  );
+
+  const handleUploadAudio = useCallback(
+    async (file: File, targetTrackId?: string, replaceClipId?: string) => {
+      if (!isSupportedAudioFile(file)) {
+        showToast('지원하지 않는 파일 형식입니다. MP3, WAV, OGG, M4A, FLAC 파일을 선택해 주세요.');
+        return;
+      }
+      unlockAndSyncAudio();
+      const ctx = dawAudioEngine.ensureContext();
+      showToast(`'${file.name}' 음원을 불러오는 중...`);
+
+      try {
+        const uploaded = await saveUploadedAudioFile(file, ctx);
+        const curProj = projectRef.current;
+        const secPerBeat = 60 / Math.max(1, curProj.bpm);
+        const clipLengthBeats = Math.max(
+          1,
+          Math.round((uploaded.audioDurationSec / secPerBeat) * 100) / 100
+        );
+        const cleanTitle = uploaded.audioFileName.replace(/\.[^.]+$/, '') || '업로드 음원';
+        const newClipId = replaceClipId ?? createId('aclip');
+
+        const buildAudioClip = (startBeat = 0): DawClip => ({
+          id: newClipId,
+          name: cleanTitle,
+          startBeat,
+          lengthBeats: clipLengthBeats,
+          notes: [],
+          audioFileId: uploaded.audioFileId,
+          audioFileName: uploaded.audioFileName,
+          audioDurationSec: uploaded.audioDurationSec,
+          audioOffsetSec: 0,
+          waveformPeaks: uploaded.waveformPeaks,
+          audioGain: 1,
+          playbackRate: 1,
+        });
+
+        let selectedTid = targetTrackId ?? '';
+
+        updateProject((prev) => {
+          const existingTarget = targetTrackId
+            ? prev.tracks.find((t) => t.id === targetTrackId && t.type === 'audio')
+            : undefined;
+
+          if (existingTarget) {
+            selectedTid = existingTarget.id;
+            const hasClipToReplace = replaceClipId
+              ? existingTarget.clips.some((c) => c.id === replaceClipId)
+              : false;
+            const prevClip = hasClipToReplace
+              ? existingTarget.clips.find((c) => c.id === replaceClipId)
+              : undefined;
+            const nextClip = buildAudioClip(prevClip?.startBeat ?? 0);
+            const nextClips = hasClipToReplace
+              ? existingTarget.clips.map((c) => (c.id === replaceClipId ? nextClip : c))
+              : [...existingTarget.clips, nextClip];
+
+            const requiredEndBeat = nextClip.startBeat + nextClip.lengthBeats;
+            const neededBars = Math.min(256, Math.ceil(requiredEndBeat / prev.beatsPerBar));
+            return {
+              ...prev,
+              totalBars: Math.max(prev.totalBars, neededBars),
+              tracks: prev.tracks.map((t) =>
+                t.id === existingTarget.id ? { ...t, clips: nextClips } : t
+              ),
+            };
+          }
+
+          const newTrackId = createId('atrk');
+          selectedTid = newTrackId;
+          const nextClip = buildAudioClip(0);
+          const audioCount = prev.tracks.filter((t) => t.type === 'audio').length + 1;
+          const newTrack: DawTrack = {
+            id: newTrackId,
+            name: uploaded.audioFileName.replace(/\.[^.]+$/, '') || `음원 트랙 ${audioCount}`,
+            type: 'audio',
+            instrumentId: 'audio-file',
+            color: 'teal',
+            volume: 0.85,
+            pan: 0,
+            reverbSend: 0.08,
+            muted: false,
+            soloed: false,
+            clips: [nextClip],
+          };
+          const neededBars = Math.min(256, Math.ceil(nextClip.lengthBeats / prev.beatsPerBar));
+          return {
+            ...prev,
+            totalBars: Math.max(prev.totalBars, neededBars),
+            tracks: [...prev.tracks, newTrack],
+          };
+        });
+
+        if (selectedTid) {
+          setSelectedTrackId(selectedTid);
+          setSelectedClipId(newClipId);
+        }
+        if (isPlayingRef.current) {
+          window.setTimeout(() => {
+            dawAudioEngine.syncAudioClipsForPlayhead(projectRef.current, playBeatRef.current);
+          }, 0);
+        }
+        showToast(`'${uploaded.audioFileName}' 음원이 업로드되었습니다 (${uploaded.audioDurationSec.toFixed(1)}초).`);
+      } catch {
+        showToast('음원 파일을 읽을 수 없습니다. 다른 MP3/WAV/OGG 파일을 시도해 주세요.');
+      }
+    },
+    [showToast, unlockAndSyncAudio, updateProject]
   );
 
   const handleDuplicateTrack = useCallback(
@@ -750,12 +892,19 @@ export default function App() {
         notes: leftNotes,
       };
       const rightClipId = createId('clip');
+      const isAudio = track?.type === 'audio' && !!clip.audioFileId;
+      const rightOffsetSec = isAudio
+        ? (clip.audioOffsetSec ?? 0) +
+          splitOffset * (60 / Math.max(1, projectRef.current.bpm)) * (clip.playbackRate ?? 1)
+        : undefined;
       const rightClip: DawClip = {
+        ...clip,
         id: rightClipId,
         name: `${clip.name} B`,
         startBeat: clip.startBeat + splitOffset,
         lengthBeats: clip.lengthBeats - splitOffset,
         notes: rightNotes,
+        ...(isAudio ? { audioOffsetSec: Math.round((rightOffsetSec ?? 0) * 100) / 100 } : {}),
       };
 
       updateProject((prev) => ({
@@ -807,7 +956,7 @@ export default function App() {
   // Note Preview & Recording Handler (Step Record when stopped, Live Quantized Record when playing)
   const recordNoteIntoSelectedClip = useCallback(
     (pitch: number | DrumVoiceKey, velocity = 100) => {
-      if (!selectedTrack) return;
+      if (!selectedTrack || selectedTrack.type === 'audio') return;
       let targetClip = selectedClip;
 
       // Ensure a clip exists if user records onto an empty track
@@ -968,7 +1117,7 @@ export default function App() {
         return;
       }
 
-      if (!selectedTrack) return;
+      if (!selectedTrack || selectedTrack.type === 'audio') return;
 
       if (selectedTrack.type === 'drum') {
         const idx = Number(e.key) - 1;
@@ -1130,11 +1279,23 @@ export default function App() {
         onSplitClip={handleSplitClip}
         onDeleteClip={handleDeleteClip}
         onSeekBeat={handleSeekBeat}
+        onUploadAudio={handleUploadAudio}
+        bpm={project.bpm}
       />
 
-      {/* Contextual Editor: Piano Roll or Drum Machine */}
+      {/* Contextual Editor: Piano Roll, Drum Machine, or Audio Waveform Editor */}
       <main className="flex-1 min-h-[340px] lg:min-h-[260px] flex flex-col">
-        {selectedTrack?.type === 'drum' ? (
+        {selectedTrack?.type === 'audio' ? (
+          <AudioClipEditor
+            track={selectedTrack}
+            clip={selectedClip}
+            bpm={project.bpm}
+            currentBeat={currentBeat}
+            onUploadAudio={handleUploadAudio}
+            onUpdateClip={handleUpdateClip}
+            onSeekBeat={handleSeekBeat}
+          />
+        ) : selectedTrack?.type === 'drum' ? (
           <DrumMachineEditor
             track={selectedTrack}
             clip={selectedClip}
@@ -1163,7 +1324,7 @@ export default function App() {
         ) : null}
       </main>
 
-      {selectedTrack && (
+      {selectedTrack && selectedTrack.type !== 'audio' && (
         <VirtualKeyboardBar
           track={selectedTrack}
           isRecording={isRecording}

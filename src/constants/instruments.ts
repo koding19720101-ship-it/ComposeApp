@@ -1,14 +1,17 @@
 import type { DrumVoiceKey, InstrumentId, TrackColorKey, TrackType } from '../types/daw';
 
+export type GuitarAmpPreset = 'crunch' | 'high-gain' | 'fuzz' | 'muted-drive' | 'harmonics-drive';
+
 export interface InstrumentDefinition {
   id: InstrumentId;
   name: string;
   category: string;
   type: TrackType;
-  sourceEngine: 'splendid-piano' | 'electric-piano' | 'soundfont' | 'drum-machine';
+  sourceEngine: 'splendid-piano' | 'electric-piano' | 'soundfont' | 'drum-machine' | 'audio';
   smplrName: string;
   sourceLabel: string;
   defaultOctave: number;
+  ampPreset?: GuitarAmpPreset;
 }
 
 export const INSTRUMENT_CATALOG: InstrumentDefinition[] = [
@@ -340,6 +343,17 @@ export const INSTRUMENT_CATALOG: InstrumentDefinition[] = [
     defaultOctave: 3,
   },
   {
+    id: 'electric-guitar-muted',
+    name: '일렉 기타 (거친 팜 뮤트)',
+    category: '기타',
+    type: 'instrument',
+    sourceEngine: 'soundfont',
+    smplrName: 'electric_guitar_muted',
+    sourceLabel: 'MusyngKite 뮤트 기타 + 드라이브 앰프',
+    defaultOctave: 3,
+    ampPreset: 'muted-drive',
+  },
+  {
     id: 'overdriven-guitar',
     name: '일렉 기타 (오버드라이브)',
     category: '기타',
@@ -348,6 +362,18 @@ export const INSTRUMENT_CATALOG: InstrumentDefinition[] = [
     smplrName: 'overdriven_guitar',
     sourceLabel: 'MusyngKite 드라이브 기타',
     defaultOctave: 3,
+    ampPreset: 'crunch',
+  },
+  {
+    id: 'electric-guitar-crunch',
+    name: '일렉 기타 (거친 크런치 락)',
+    category: '기타',
+    type: 'instrument',
+    sourceEngine: 'soundfont',
+    smplrName: 'overdriven_guitar',
+    sourceLabel: '실제 기타 샘플 + 진공관 크런치',
+    defaultOctave: 3,
+    ampPreset: 'crunch',
   },
   {
     id: 'distortion-guitar',
@@ -358,6 +384,40 @@ export const INSTRUMENT_CATALOG: InstrumentDefinition[] = [
     smplrName: 'distortion_guitar',
     sourceLabel: 'MusyngKite 디스토션 기타',
     defaultOctave: 3,
+    ampPreset: 'high-gain',
+  },
+  {
+    id: 'electric-guitar-metal',
+    name: '일렉 기타 (헤비 메탈 리드)',
+    category: '기타',
+    type: 'instrument',
+    sourceEngine: 'soundfont',
+    smplrName: 'distortion_guitar',
+    sourceLabel: '실제 기타 샘플 + 하이게인 앰프 스택',
+    defaultOctave: 3,
+    ampPreset: 'high-gain',
+  },
+  {
+    id: 'electric-guitar-fuzz',
+    name: '일렉 기타 (거친 퍼즈)',
+    category: '기타',
+    type: 'instrument',
+    sourceEngine: 'soundfont',
+    smplrName: 'distortion_guitar',
+    sourceLabel: '실제 기타 샘플 + 빈티지 퍼즈 드라이브',
+    defaultOctave: 3,
+    ampPreset: 'fuzz',
+  },
+  {
+    id: 'guitar-harmonics',
+    name: '일렉 기타 (하모닉스)',
+    category: '기타',
+    type: 'instrument',
+    sourceEngine: 'soundfont',
+    smplrName: 'guitar_harmonics',
+    sourceLabel: 'MusyngKite 기타 하모닉스',
+    defaultOctave: 4,
+    ampPreset: 'harmonics-drive',
   },
   {
     id: 'banjo',
@@ -626,6 +686,16 @@ export const INSTRUMENT_CATALOG: InstrumentDefinition[] = [
     smplrName: 'Roland CR-8000',
     sourceLabel: '실제 Roland CR-8000 샘플',
     defaultOctave: 3,
+  },
+  {
+    id: 'audio-file',
+    name: '업로드된 음원 파일',
+    category: '오디오',
+    type: 'audio',
+    sourceEngine: 'audio',
+    smplrName: 'audio-file',
+    sourceLabel: '직접 업로드한 음원',
+    defaultOctave: 4,
   },
 ];
 

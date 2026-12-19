@@ -64,32 +64,38 @@ export function MixerDrawer({
                     </span>
                   </div>
 
-                  <select
-                    value={track.instrumentId}
-                    onChange={(e) => onChangeInstrument(track.id, e.target.value as InstrumentId)}
-                    aria-label={`${track.name} 믹서 악기`}
-                    className="w-full bg-[#161f33] border border-slate-700 rounded px-2 py-1 text-[11px] text-slate-200 outline-none cursor-pointer"
-                  >
-                    {track.type === 'drum'
-                      ? DRUM_INSTRUMENTS.map((opt) => (
-                          <option key={opt.id} value={opt.id} className="bg-slate-900">
-                            {opt.name}
-                          </option>
-                        ))
-                      : MELODIC_INSTRUMENT_GROUPS.map((group) => (
-                          <optgroup
-                            key={group.category}
-                            label={group.category}
-                            className="bg-slate-950 text-amber-300"
-                          >
-                            {group.items.map((opt) => (
-                              <option key={opt.id} value={opt.id} className="bg-slate-900 text-slate-100">
-                                {opt.name}
-                              </option>
-                            ))}
-                          </optgroup>
-                        ))}
-                  </select>
+                  {track.type === 'audio' ? (
+                    <div className="w-full bg-[#161f33] border border-teal-500/35 rounded px-2 py-1 text-[11px] font-medium text-teal-300">
+                      업로드된 음원 (Audio)
+                    </div>
+                  ) : (
+                    <select
+                      value={track.instrumentId}
+                      onChange={(e) => onChangeInstrument(track.id, e.target.value as InstrumentId)}
+                      aria-label={`${track.name} 믹서 악기`}
+                      className="w-full bg-[#161f33] border border-slate-700 rounded px-2 py-1 text-[11px] text-slate-200 outline-none cursor-pointer"
+                    >
+                      {track.type === 'drum'
+                        ? DRUM_INSTRUMENTS.map((opt) => (
+                            <option key={opt.id} value={opt.id} className="bg-slate-900">
+                              {opt.name}
+                            </option>
+                          ))
+                        : MELODIC_INSTRUMENT_GROUPS.map((group) => (
+                            <optgroup
+                              key={group.category}
+                              label={group.category}
+                              className="bg-slate-950 text-amber-300"
+                            >
+                              {group.items.map((opt) => (
+                                <option key={opt.id} value={opt.id} className="bg-slate-900 text-slate-100">
+                                  {opt.name}
+                                </option>
+                              ))}
+                            </optgroup>
+                          ))}
+                    </select>
+                  )}
                 </div>
 
                 {/* Pan & Reverb */}

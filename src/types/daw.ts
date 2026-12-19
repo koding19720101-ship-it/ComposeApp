@@ -1,4 +1,4 @@
-export type TrackType = 'instrument' | 'drum';
+export type TrackType = 'instrument' | 'drum' | 'audio';
 
 export type InstrumentId =
   | 'grand-piano'
@@ -33,8 +33,13 @@ export type InstrumentId =
   | 'acoustic-guitar-steel'
   | 'electric-guitar-clean'
   | 'electric-guitar-jazz'
+  | 'electric-guitar-muted'
   | 'overdriven-guitar'
+  | 'electric-guitar-crunch'
   | 'distortion-guitar'
+  | 'electric-guitar-metal'
+  | 'electric-guitar-fuzz'
+  | 'guitar-harmonics'
   | 'banjo'
   | 'electric-bass-finger'
   | 'electric-bass-pick'
@@ -60,7 +65,8 @@ export type InstrumentId =
   | 'drum-lm2'
   | 'drum-casio-rz1'
   | 'drum-mfb512'
-  | 'drum-cr8000';
+  | 'drum-cr8000'
+  | 'audio-file';
 
 export type DrumVoiceKey =
   | 'kick'
@@ -92,6 +98,20 @@ export interface DawClip {
   /** Length of the clip in beats (e.g. 4, 8, 16) */
   lengthBeats: number;
   notes: DawNote[];
+  /** Uploaded audio file reference stored in IndexedDB */
+  audioFileId?: string;
+  /** Original uploaded filename */
+  audioFileName?: string;
+  /** Total decoded duration of the source audio file in seconds */
+  audioDurationSec?: number;
+  /** Start trim offset into the source audio file in seconds */
+  audioOffsetSec?: number;
+  /** Normalized waveform peak array (0..1) for timeline & editor display */
+  waveformPeaks?: number[];
+  /** Per-clip gain multiplier (default 1.0) */
+  audioGain?: number;
+  /** Playback rate multiplier (default 1.0) */
+  playbackRate?: number;
 }
 
 export type TrackColorKey = 'amber' | 'sky' | 'emerald' | 'indigo' | 'rose' | 'teal';

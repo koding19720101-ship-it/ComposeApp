@@ -10,14 +10,23 @@ import {
 import {
   DRUM_KIT_SAMPLE_MAP,
   getInstrumentDef,
+  type GuitarAmpPreset,
   type InstrumentDefinition,
 } from '../constants/instruments';
-import type { DawNote, DawProject, DawTrack, DrumVoiceKey, InstrumentId, InstrumentLoadStatus } from '../types/daw';
+import { getAudioBuffer, getCachedAudioBuffer } from './audioFileStore';
+import type { DawProject, DawTrack, DrumVoiceKey, InstrumentId, InstrumentLoadStatus } from '../types/daw';
+
+interface GuitarAmpChain {
+  input: AudioNode;
+  output: AudioNode;
+  nodes: AudioNode[];
+}
 
 interface TrackAudioChannel {
   trackId: string;
   instrumentId: InstrumentId;
   instrument: Smplr | null;
+  ampChain: GuitarAmpChain | null;
   status: InstrumentLoadStatus;
   inputGain: GainNode;
   panNode: StereoPannerNode;
@@ -41,6 +50,102 @@ function createStudioReverbBuffer(context: BaseAudioContext, durationSec = 2.1, 
     }
   }
   return impulse;
+}
+
+function createDistortionCurve(preset: GuitarAmpPreset): Float32Array<ArrayBuffer> {
+  const samples = 2048;
+  const curve = new Float32Array(new ArrayBuffer(samples * 4));
+  const driveMap: Record<GuitarAmpPreset, number> = {
+    'muted-drive': 18,
+    crunch: 24,
+    'high-gain': 58,
+    fuzz: 110,
+    'harmonics-drive': 32,
+  };
+  const k = driveMap[preset];
+  for (let i = 0; i < samples; i++) {
+    const x = (i * 2) / samples - 1;
+    if (preset === 'fuzz') {
+      // Asymmetric vintage fuzz clipping for aggressive, woolly grit
+      const biased = x + (x > 0 ? 0.08 : -0.02);
+      curve[i] = Math.max(-0.92, Math.min(0.92, Math.tanh(biased * k * 0.16) * 1.12));
+    } else if (preset === 'high-gain') {
+      // Tight cascaded tube saturation for heavy metal edge
+      const s1 = ((3 + k) * x * Math.PI) / (Math.PI + k * Math.abs(x));
+      curve[i] = Math.tanh(s1 * 0.72);
+    } else {
+      // Warm asymmetric rock overdrive / crunch
+      const asym = x >= 0 ? x * 1.15 : x * 0.92;
+      curve[i] = ((3 + k) * asym * 0.25) / (Math.PI + k * Math.abs(asym) * 0.28);
+    }
+  }
+  return curve;
+}
+
+function buildGuitarAmpChain(
+  context: BaseAudioContext,
+  preset: GuitarAmpPreset,
+  destination: AudioNode
+): GuitarAmpChain {
+  // Pre-emphasis highpass removes muddy sub rumble before clipping
+  const preHighpass = context.createBiquadFilter();
+  preHighpass.type = 'highpass';
+  preHighpass.frequency.value = preset === 'fuzz' ? 85 : preset === 'muted-drive' ? 140 : 110;
+
+  const preBoost = context.createGain();
+  preBoost.gain.value =
+    preset === 'fuzz'
+      ? 2.8
+      : preset === 'high-gain'
+        ? 2.35
+        : preset === 'muted-drive'
+          ? 1.9
+          : preset === 'harmonics-drive'
+            ? 1.75
+            : 1.65;
+
+  const shaper = context.createWaveShaper();
+  shaper.curve = createDistortionCurve(preset);
+  shaper.oversample = '4x';
+
+  // Midrange bite & guitar presence shaping
+  const midPresence = context.createBiquadFilter();
+  midPresence.type = 'peaking';
+  midPresence.frequency.value =
+    preset === 'fuzz' ? 920 : preset === 'high-gain' ? 1850 : preset === 'muted-drive' ? 1400 : 1550;
+  midPresence.Q.value = preset === 'fuzz' ? 1.1 : 1.3;
+  midPresence.gain.value = preset === 'high-gain' ? 5.5 : preset === 'muted-drive' ? 4.5 : 3.5;
+
+  // Speaker cabinet simulation (rolls off harsh fizz above 4-5kHz)
+  const cabLowpass = context.createBiquadFilter();
+  cabLowpass.type = 'lowpass';
+  cabLowpass.frequency.value =
+    preset === 'fuzz' ? 3600 : preset === 'high-gain' ? 4800 : preset === 'harmonics-drive' ? 5600 : 4400;
+  cabLowpass.Q.value = 0.85;
+
+  // Output makeup gain so gritty guitars balance cleanly alongside piano/drums
+  const outputTrim = context.createGain();
+  outputTrim.gain.value =
+    preset === 'fuzz'
+      ? 0.42
+      : preset === 'high-gain'
+        ? 0.48
+        : preset === 'muted-drive'
+          ? 0.72
+          : 0.62;
+
+  preHighpass.connect(preBoost);
+  preBoost.connect(shaper);
+  shaper.connect(midPresence);
+  midPresence.connect(cabLowpass);
+  cabLowpass.connect(outputTrim);
+  outputTrim.connect(destination);
+
+  return {
+    input: preHighpass,
+    output: outputTrim,
+    nodes: [preHighpass, preBoost, shaper, midPresence, cabLowpass, outputTrim],
+  };
 }
 
 function createSmplrInstance(
@@ -99,6 +204,9 @@ export class DawAudioEngine {
   private channels = new Map<string, TrackAudioChannel>();
   private statusListeners = new Set<StatusListener>();
   private trackStates = new Map<string, DawTrack>();
+  private activeAudioSources = new Set<AudioBufferSourceNode>();
+  private activeAudioClipGains = new Set<GainNode>();
+  private audioPlaybackGeneration = 0;
 
   public ensureContext(): AudioContext {
     if (!this.ctx) {
@@ -190,6 +298,7 @@ export class DawAudioEngine {
       if (!activeIds.has(trackId)) {
         try {
           channel.instrument?.dispose();
+          channel.ampChain?.nodes.forEach((n) => n.disconnect());
           channel.inputGain.disconnect();
           channel.panNode.disconnect();
           channel.reverbSendGain.disconnect();
@@ -225,14 +334,20 @@ export class DawAudioEngine {
           trackId: track.id,
           instrumentId: track.instrumentId,
           instrument: null,
-          status: 'loading',
+          ampChain: null,
+          status: track.type === 'audio' ? 'ready' : 'loading',
           inputGain,
           panNode,
           reverbSendGain,
           loadToken: 1,
         };
         this.channels.set(track.id, channel);
-        void this.loadChannelInstrument(channel, track.instrumentId);
+        if (track.type === 'audio') {
+          this.emitStatus(track.id, 'ready');
+          this.preloadTrackAudioClips(track);
+        } else {
+          void this.loadChannelInstrument(channel, track.instrumentId);
+        }
       } else {
         existing.inputGain.gain.setTargetAtTime(effectiveGain, ctx.currentTime, 0.015);
         existing.panNode.pan.setTargetAtTime(track.pan, ctx.currentTime, 0.015);
@@ -242,17 +357,31 @@ export class DawAudioEngine {
           0.015
         );
 
-        if (existing.instrumentId !== track.instrumentId) {
+        if (track.type === 'audio') {
+          existing.status = 'ready';
+          this.preloadTrackAudioClips(track);
+        } else if (existing.instrumentId !== track.instrumentId) {
           existing.instrumentId = track.instrumentId;
           existing.loadToken += 1;
           try {
             existing.instrument?.dispose();
+            existing.ampChain?.nodes.forEach((n) => n.disconnect());
           } catch {
             // ignore dispose errors
           }
           existing.instrument = null;
+          existing.ampChain = null;
           void this.loadChannelInstrument(existing, track.instrumentId);
         }
+      }
+    }
+  }
+
+  private preloadTrackAudioClips(track: DawTrack) {
+    const ctx = this.ensureContext();
+    for (const clip of track.clips) {
+      if (clip.audioFileId && !getCachedAudioBuffer(clip.audioFileId)) {
+        void getAudioBuffer(clip.audioFileId, ctx);
       }
     }
   }
@@ -262,36 +391,54 @@ export class DawAudioEngine {
     const token = channel.loadToken;
     const def = getInstrumentDef(instrumentId);
 
+    if (def.sourceEngine === 'audio') {
+      channel.status = 'ready';
+      this.emitStatus(channel.trackId, 'ready');
+      return;
+    }
+
     channel.status = 'loading';
     this.emitStatus(channel.trackId, 'loading');
 
+    const ampChain = def.ampPreset
+      ? buildGuitarAmpChain(ctx, def.ampPreset, channel.inputGain)
+      : null;
+    const instDestination = ampChain ? ampChain.input : channel.inputGain;
+
     try {
-      const instance = createSmplrInstance(ctx, def, channel.inputGain, this.storage ?? undefined);
+      const instance = createSmplrInstance(ctx, def, instDestination, this.storage ?? undefined);
       await instance.ready;
       if (channel.loadToken !== token) {
         instance.dispose();
+        ampChain?.nodes.forEach((n) => n.disconnect());
         return;
       }
+      channel.ampChain = ampChain;
       channel.instrument = instance;
       channel.status = 'ready';
       this.emitStatus(channel.trackId, 'ready');
     } catch {
-      if (channel.loadToken !== token) return;
+      if (channel.loadToken !== token) {
+        ampChain?.nodes.forEach((n) => n.disconnect());
+        return;
+      }
       // Fallback to FluidR3_GM for soundfont instruments if MusyngKite fails
       if (def.sourceEngine === 'soundfont') {
         try {
           const fallback = createSmplrInstance(
             ctx,
             def,
-            channel.inputGain,
+            instDestination,
             this.storage ?? undefined,
             'FluidR3_GM'
           );
           await fallback.ready;
           if (channel.loadToken !== token) {
             fallback.dispose();
+            ampChain?.nodes.forEach((n) => n.disconnect());
             return;
           }
+          channel.ampChain = ampChain;
           channel.instrument = fallback;
           channel.status = 'ready';
           this.emitStatus(channel.trackId, 'ready');
@@ -300,6 +447,8 @@ export class DawAudioEngine {
           // fall through to error
         }
       }
+      ampChain?.nodes.forEach((n) => n.disconnect());
+      channel.ampChain = null;
       channel.status = 'error';
       this.emitStatus(channel.trackId, 'error');
     }
@@ -375,7 +524,114 @@ export class DawAudioEngine {
     }
   }
 
+  public stopAudioSources() {
+    this.audioPlaybackGeneration += 1;
+    for (const src of this.activeAudioSources) {
+      try {
+        src.stop();
+        src.disconnect();
+      } catch {
+        // ignore already stopped sources
+      }
+    }
+    this.activeAudioSources.clear();
+    for (const g of this.activeAudioClipGains) {
+      try {
+        g.disconnect();
+      } catch {
+        // ignore
+      }
+    }
+    this.activeAudioClipGains.clear();
+  }
+
+  public syncAudioClipsForPlayhead(project: DawProject, startBeat: number) {
+    this.stopAudioSources();
+    const generation = this.audioPlaybackGeneration;
+    const ctx = this.ensureContext();
+    const ctxNow = ctx.currentTime;
+    const secPerBeat = 60 / project.bpm;
+    const totalBeats = project.totalBars * project.beatsPerBar;
+    const rangeEndBeat = project.loopEnabled
+      ? Math.min(totalBeats, project.loopRange[1] * project.beatsPerBar)
+      : totalBeats;
+
+    for (const track of project.tracks) {
+      if (track.type !== 'audio') continue;
+      const channel = this.channels.get(track.id);
+      if (!channel) continue;
+
+      for (const clip of track.clips) {
+        if (!clip.audioFileId) continue;
+        const clipStart = clip.startBeat;
+        const clipEnd = Math.min(rangeEndBeat, clip.startBeat + clip.lengthBeats);
+        if (clipEnd <= startBeat || clipStart >= rangeEndBeat) continue;
+
+        const playbackRate = Math.max(0.25, Math.min(4, clip.playbackRate ?? 1));
+        const baseOffsetSec = Math.max(0, clip.audioOffsetSec ?? 0);
+        const clipGainVal = Math.max(0, Math.min(2, clip.audioGain ?? 1));
+
+        const scheduleBuffer = (buffer: AudioBuffer) => {
+          // Make sure we don't fire stale async loads after stop/restart
+          if (baseOffsetSec >= buffer.duration) return;
+          const isFuture = clipStart > startBeat;
+          const delaySec = isFuture ? (clipStart - startBeat) * secPerBeat : 0;
+          const elapsedBeats = isFuture ? 0 : startBeat - clipStart;
+          const offsetInBuffer = baseOffsetSec + elapsedBeats * secPerBeat * playbackRate;
+          if (offsetInBuffer >= buffer.duration) return;
+
+          const windowDurationSec = (clipEnd - Math.max(clipStart, startBeat)) * secPerBeat;
+          const remainingBufferRealSec = (buffer.duration - offsetInBuffer) / playbackRate;
+          const playDurationSec = Math.max(0.01, Math.min(windowDurationSec, remainingBufferRealSec));
+
+          const src = ctx.createBufferSource();
+          src.buffer = buffer;
+          src.playbackRate.value = playbackRate;
+
+          const clipGainNode = ctx.createGain();
+          clipGainNode.gain.value = clipGainVal;
+
+          src.connect(clipGainNode);
+          clipGainNode.connect(channel.inputGain);
+
+          this.activeAudioSources.add(src);
+          this.activeAudioClipGains.add(clipGainNode);
+
+          src.onended = () => {
+            this.activeAudioSources.delete(src);
+            this.activeAudioClipGains.delete(clipGainNode);
+            try {
+              src.disconnect();
+              clipGainNode.disconnect();
+            } catch {
+              // ignore
+            }
+          };
+
+          try {
+            src.start(ctxNow + delaySec, offsetInBuffer, playDurationSec * playbackRate);
+          } catch {
+            this.activeAudioSources.delete(src);
+            this.activeAudioClipGains.delete(clipGainNode);
+          }
+        };
+
+        const cached = getCachedAudioBuffer(clip.audioFileId);
+        if (cached) {
+          scheduleBuffer(cached);
+        } else {
+          void getAudioBuffer(clip.audioFileId, ctx).then((buf) => {
+            if (buf && generation === this.audioPlaybackGeneration && this.channels.has(track.id)) {
+              scheduleBuffer(buf);
+            }
+          });
+        }
+      }
+    }
+  }
+
   public stopAllVoices() {
+    this.stopAudioSources();
     for (const channel of this.channels.values()) {
       try {
         channel.instrument?.stop();
@@ -418,7 +674,6 @@ export class DawAudioEngine {
 
         await Promise.all(
           audibleTracks.map(async (track) => {
-            const def = getInstrumentDef(track.instrumentId);
             const gain = offlineCtx.createGain();
             gain.gain.value = track.volume;
             const pan = offlineCtx.createStereoPanner();
@@ -431,13 +686,46 @@ export class DawAudioEngine {
             gain.connect(send);
             send.connect(reverb);
 
+            if (track.type === 'audio') {
+              for (const clip of track.clips) {
+                if (!clip.audioFileId) continue;
+                const buffer = await getAudioBuffer(clip.audioFileId, offlineCtx);
+                if (!buffer) continue;
+                const playbackRate = Math.max(0.25, Math.min(4, clip.playbackRate ?? 1));
+                const offsetSec = Math.max(0, clip.audioOffsetSec ?? 0);
+                if (offsetSec >= buffer.duration) continue;
+
+                const clipDurSec = clip.lengthBeats * secPerBeat;
+                const remainingSourceSec = buffer.duration - offsetSec;
+                const playSourceDur = Math.min(remainingSourceSec, clipDurSec * playbackRate);
+                if (playSourceDur <= 0.01) continue;
+
+                const src = offlineCtx.createBufferSource();
+                src.buffer = buffer;
+                src.playbackRate.value = playbackRate;
+
+                const clipGain = offlineCtx.createGain();
+                clipGain.gain.value = Math.max(0, Math.min(2, clip.audioGain ?? 1));
+                src.connect(clipGain);
+                clipGain.connect(gain);
+                src.start(clip.startBeat * secPerBeat, offsetSec, playSourceDur);
+              }
+              return;
+            }
+
+            const def = getInstrumentDef(track.instrumentId);
+            const ampChain = def.ampPreset
+              ? buildGuitarAmpChain(offlineCtx, def.ampPreset, gain)
+              : null;
+            const instDest = ampChain ? ampChain.input : gain;
+
             let inst: Smplr;
             try {
-              inst = createSmplrInstance(offlineCtx, def, gain, this.storage ?? undefined);
+              inst = createSmplrInstance(offlineCtx, def, instDest, this.storage ?? undefined);
               await inst.ready;
             } catch {
               if (def.sourceEngine === 'soundfont') {
-                inst = createSmplrInstance(offlineCtx, def, gain, this.storage ?? undefined, 'FluidR3_GM');
+                inst = createSmplrInstance(offlineCtx, def, instDest, this.storage ?? undefined, 'FluidR3_GM');
                 await inst.ready;
               } else {
                 return;

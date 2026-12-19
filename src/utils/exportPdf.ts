@@ -394,10 +394,12 @@ export async function exportProjectToPdf(project: DawProject) {
     }
   };
 
-  const audibleTracks = project.tracks.filter((t) =>
+  const notationTracks = project.tracks.filter((t) => t.type !== 'audio');
+  const audibleTracks = notationTracks.filter((t) =>
     t.clips.some((c) => c.notes.length > 0)
   );
-  const tracksToExport = audibleTracks.length > 0 ? audibleTracks : project.tracks.slice(0, 1);
+  const tracksToExport =
+    audibleTracks.length > 0 ? audibleTracks : notationTracks.slice(0, 1);
 
   for (let tIdx = 0; tIdx < tracksToExport.length; tIdx++) {
     const track = tracksToExport[tIdx];
